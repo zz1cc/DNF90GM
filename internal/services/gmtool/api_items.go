@@ -168,7 +168,7 @@ func templateExpirationPayload(entry itemEntry) map[string]any {
 		"known":              true,
 		"absoluteExpireTime": entry.AbsoluteExpireUnix,
 		"usablePeriodDays":   entry.UsablePeriodDays,
-		"dailyDeleteItem":    false,
+		"dailyDeleteItem":    entry.DailyDelete,
 		"invalid":            entry.Invalid,
 	}
 }

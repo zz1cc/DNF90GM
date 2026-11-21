@@ -24,7 +24,9 @@ const (
 	itemListStackable  = "stackable/stackable.lst"
 	itemListEquipment  = "equipment/equipment.lst"
 	itemIndexCacheFile = "gm-item-index.json"
-	itemIndexVersion   = 4
+	// v5：itemSpecial 改为按解析后的 [item category] 段值判定（legacy/boss），
+	// 并新增 dailyDeleteItem 字段——旧缓存里这两个派生值全错，必须整表重建。
+	itemIndexVersion = 5
 )
 
 var (
@@ -50,6 +52,7 @@ type itemEntry struct {
 	UsableJobLabels    []string `json:"usableJobLabels"`
 	UsablePeriodDays   int64    `json:"usablePeriodDays"`
 	AbsoluteExpireUnix int64    `json:"absoluteExpireTime"`
+	DailyDelete        bool     `json:"dailyDeleteItem"`
 	Invalid            bool     `json:"invalid,omitempty"`
 }
 
@@ -355,7 +358,50 @@ func parseItemEntry(source dnfpvf.Source, entry *itemEntry) {
 		equipmentType, _ := document.Text("equipment type")
 		entry.Tag = firstItemTag(equipmentType)
 	}
-	entry.Special = itemSpecial(text)
+	// [daily delete item] 是存在性标签（装备 248 / 堆叠 601 个）；若显式给了
+	// `false` 值则以值为准。
+	if tokens, ok := document.Section("daily delete item"); ok {
+		entry.DailyDelete = true
+		for _, token := range tokens {
+			if token.Kind == dnfpvf.TokenString || token.Kind == dnfpvf.TokenIdent {
+				if strings.EqualFold(strings.Trim(strings.TrimSpace(token.Value), "[]"), "false") {
+					entry.DailyDelete = false
+				}
+			}
+			break
+		}
+	}
+	entry.Special = itemSpecial(document)
+}
+
+// itemSpecial 判断物品特殊分类（A21 同名语义）：
+//   - legacy: [item category] 段值为 `legacy`（传承装备）
+//   - boss:   [item category] 段值为 `boss drop`（领主掉落）
+//   - sealed: 存在 [random option] 段（魔法封印）
+//
+// PVF 里 [item category] 与值经常分两行（值在下一行），旧实现对原始文本
+// TrimLeft(" `\t") 不吃换行导致 legacy/boss 前缀永不命中——改用解析后的
+// section token 比对，兼容裸值与 [] 包裹两种写法。
+func itemSpecial(document *dnfpvf.Document) string {
+	if tokens, ok := document.Section("item category"); ok {
+		for _, token := range tokens {
+			if token.Kind != dnfpvf.TokenString && token.Kind != dnfpvf.TokenIdent {
+				continue
+			}
+			value := strings.Trim(strings.ToLower(strings.TrimSpace(token.Value)), "[]")
+			switch value {
+			case "legacy":
+				return "legacy"
+			case "boss drop":
+				return "boss"
+			}
+			break
+		}
+	}
+	if _, ok := document.Section("random option"); ok {
+		return "sealed"
+	}
+	return ""
 }
 
 // firstItemTag 返回类型串里的第一个 [tag]，lowercase，与 A21 的 FirstTag 同义。
@@ -384,23 +430,6 @@ func stackSegment(tag string) string {
 	default:
 		return "消耗品"
 	}
-}
-
-func itemSpecial(text string) string {
-	lower := strings.ToLower(text)
-	if idx := strings.Index(lower, "[item category]"); idx >= 0 {
-		value := strings.TrimLeft(lower[idx+len("[item category]"):], " `\t")
-		switch {
-		case strings.HasPrefix(value, "legacy"):
-			return "legacy"
-		case strings.HasPrefix(value, "boss drop"):
-			return "boss"
-		}
-	}
-	if strings.Contains(lower, "[random option]") {
-		return "sealed"
-	}
-	return ""
 }
 
 var usableJobTokenLabels = map[string]string{
@@ -644,6 +673,9 @@ func matchItemExpiration(entry itemEntry, filter string, now int64) bool {
 		return hasPeriod
 	case "absolute":
 		return hasAbsolute
+	case "daily":
+		// 前端「每日清除」选项：只有带 [daily delete item] 标记的物品。
+		return entry.DailyDelete
 	case "expired":
 		return hasAbsolute && entry.AbsoluteExpireUnix <= now
 	default:

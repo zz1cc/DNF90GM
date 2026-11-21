@@ -15,7 +15,7 @@ services:
       - "${GM_PVF_FILE:?Set an absolute PVF path}:/assets/Script.pvf:ro"
       - "${GM_STATE_DIR:?Set an absolute persistent state directory}:/runtime"
     healthcheck:
-      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:18112/api/status"]
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://192.168.1.112:18112/api/status"]
       start_period: 180s
       interval: 15s
       timeout: 5s
